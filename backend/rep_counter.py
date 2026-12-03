@@ -1,4 +1,5 @@
-"""RepCounter backend: count push-up reps from a video (YOLOv8n-pose + elbow angle)."""
+"""RepCounter backend: count push-up, squat and curl reps from a video file or a live webcam
+(YOLOv8n-pose + joint-angle rules)."""
 import csv
 import os
 import queue
@@ -63,12 +64,30 @@ def elbow_angle(xy, conf):
     return None if best is None else best[1]
 
 
-def main(src, out_dir="results"):
+def main(src, out_dir="results", name=None, live=False, on_frame=None, should_stop=None):
+    """Count reps in a video file, or from a camera when live=True.
+
+    src          video file path, or a camera index (0 = /dev/video0) in live mode
+    name         output name (default: the video file name)
+    on_frame     optional function called every frame with (annotated_frame, status_dict)
+    should_stop  optional function; the loop ends when it returns True (live mode)
+    """
     os.makedirs(out_dir, exist_ok=True)
-    name = os.path.splitext(os.path.basename(src))[0]
+    name = name or os.path.splitext(os.path.basename(str(src)))[0]
     model = YOLO(os.environ.get("RC_MODEL", "yolov8n-pose.pt"), task="pose")
-    cap = cv2.VideoCapture(src)
-    fps = cap.get(cv2.CAP_PROP_FPS) or 30
+    is_cam = isinstance(src, int)
+    cap = cv2.VideoCapture(src, cv2.CAP_V4L2) if is_cam else cv2.VideoCapture(src)
+    if is_cam:
+        cap.set(cv2.CAP_PROP_FOURCC, cv2.VideoWriter_fourcc(*"MJPG"))
+        cap.set(cv2.CAP_PROP_FRAME_WIDTH, 640)
+        cap.set(cv2.CAP_PROP_FRAME_HEIGHT, 480)
+    if live:
+        t_warm = time.time() + 2            # a webcam needs ~2 s to settle its exposure
+        while time.time() < t_warm:
+            cap.read()
+        fps = 15                            # nominal; the live script fixes the speed afterwards
+    else:
+        fps = cap.get(cv2.CAP_PROP_FPS) or 30
     W, H = int(cap.get(3)), int(cap.get(4))
     OW = min(W, 960)
     OH = int(H * OW / W) // 2 * 2
@@ -87,14 +106,21 @@ def main(src, out_dir="results"):
     th.start()
 
     hist = deque(maxlen=SMOOTH)
-    state, start_f, min_a, top_max = "UP", 0, 999.0, 0.0
+    state, start_t, min_a, top_max = "UP", 0.0, 999.0, 0.0
     reps, angles = [], []
     f, t0 = 0, time.time()
 
     while True:
+        if should_stop and should_stop():
+            break
         ok, frame = cap.read()
         if not ok:
+            if live and not is_cam:          # a video file used as a fake camera: loop it
+                cap.set(cv2.CAP_PROP_POS_FRAMES, 0)
+                continue
             break
+        # time of this frame: the real clock when live, frame number / fps for a file
+        t = (time.time() - t0) if live else f / fps
         res = model.track(frame, persist=True, tracker="bytetrack.yaml",
                           verbose=False, imgsz=640)[0]
         ang = None
@@ -111,7 +137,7 @@ def main(src, out_dir="results"):
             if state == "UP":
                 top_max = max(top_max, ang)
                 if ang < START_T:
-                    state, start_f, min_a = "DOWN", f, ang
+                    state, start_t, min_a = "DOWN", t, ang
             else:
                 min_a = min(min_a, ang)
                 if ang > END_T:
@@ -119,14 +145,14 @@ def main(src, out_dir="results"):
                     if min_a < MIN_DROP:
                         reps.append({
                             "rep": len(reps) + 1, "exercise": EXERCISE,
-                            "start_s": round(start_f / fps, 2),
-                            "end_s": round(f / fps, 2),
-                            "duration_s": round((f - start_f) / fps, 2),
+                            "start_s": round(start_t, 2),
+                            "end_s": round(t, 2),
+                            "duration_s": round(t - start_t, 2),
                             "min_angle": round(min_a),
                             "max_angle": round(top_max),
                             "quality": "full" if min_a < FULL_T else "partial"})
                     top_max = ang
-        angles.append((f, round(f / fps, 3), None if ang is None else round(ang, 1)))
+        angles.append((f, round(t, 3), None if ang is None else round(ang, 1)))
 
         out = res.plot(boxes=False)
         k = max(1.0, W / 640)  # scale the text with the video size
@@ -139,12 +165,16 @@ def main(src, out_dir="results"):
         if WRITE:
             q.put(out)
         f += 1
+        if on_frame:
+            on_frame(out, dict(count=len(reps), angle=None if ang is None else round(ang),
+                               state=state, fps=round(f / max(time.time() - t0, 1e-6), 1),
+                               elapsed=round(time.time() - t0, 1)))
 
     cap.release()
     q.put(None)
     th.join()
     writer.release()
-    secs = time.time() - t0
+    secs = max(time.time() - t0, 1e-6)
 
     with open(f"{out_dir}/{name}_reps.csv", "w", newline="") as fh:
         cols = ["rep", "exercise", "start_s", "end_s", "duration_s",
@@ -161,6 +191,7 @@ def main(src, out_dir="results"):
     avg = np.mean([r["duration_s"] for r in reps]) if reps else 0
     print(f"{name}: total={len(reps)} full={full} partial={len(reps) - full} "
           f"avg_s/rep={avg:.2f}  FPS={f / secs:.1f}")
+    return dict(name=name, reps=len(reps), fps=f / secs, nominal_fps=fps)
 
 
 if __name__ == "__main__":

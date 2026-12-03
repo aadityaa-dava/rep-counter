@@ -6,3 +6,5 @@ __pycache__/
 Untitled*.ipynb
 results/*_annotated.mp4
 data/uploads/
+results/live*
+results/*_web.mp4
