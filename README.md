@@ -6,6 +6,8 @@ Counts **push-ups, squats and bicep curls** from an uploaded video or a live USB
 |:---:|:---:|:---:|
 | ![push-ups](docs/demo_pushup.gif) | ![squats](docs/demo_squat.gif) | ![curls](docs/demo_curl.gif) |
 
+**Presentation:** [slides (PDF)](docs/RepCounter_Presentation.pdf) · [slides with animations and speaker notes (PowerPoint)](docs/RepCounter_Presentation.pptx)
+
 ## What it does
 
 - **Two ways to use it:** upload a video, or stand in front of a webcam, do your set, and press Stop to get the full report.
@@ -38,7 +40,7 @@ Joint angle over time for one clip of each exercise (shaded areas are counted re
 
 ## Results
 
-Evaluated on short clips from the internet, counted by hand. Thresholds were tuned on some clips and checked on the others (see the `split` column). A rep is correct only when the count matches exactly.
+Evaluated on short clips from the internet, counted by hand. Thresholds were tuned on 6 clips, and 2 clips were held out for testing (see the `split` column). A clip is correct only when the count matches exactly.
 
 <!-- RESULTS_START -->
 
@@ -55,7 +57,9 @@ Evaluated on short clips from the internet, counted by hand. Thresholds were tun
 
 <!-- RESULTS_END -->
 
-Speed on the Jetson Orin Nano with the TensorRT engine: about **11 to 20 FPS**, which is enough for live use.
+All 8 clips were counted exactly, including both held-out clips. The test set is small, so more clips are needed for a stronger claim.
+
+Speed on the Jetson Orin Nano: about 6 to 7 FPS with the plain PyTorch model, and about **8 to 21 FPS** with the TensorRT engine (evaluation runs, no video saving). With video saving, a threaded writer keeps it at about 14 FPS on `pushup1`.
 
 ## Dashboard
 
@@ -67,9 +71,22 @@ A Streamlit dashboard runs on the Jetson. Pick an exercise, choose a sample clip
 
 ## Live camera mode
 
-Choose **Live camera**, press **Start camera**, and do your set. The page shows the running count, the joint angle and the phase (UP or DOWN) while you move. Press **Stop and show results** to get the rep table, plot and the recorded video.
+Count reps in real time from a USB webcam, with no video file needed.
 
-Camera tips: film from the side for push-ups and squats, keep your whole body in view, and wait 2 to 3 seconds after pressing Start (the camera warms up).
+1. In the dashboard sidebar, pick the exercise and choose **Live camera**.
+2. Press **Start camera** and wait 2 to 3 seconds (the camera adjusts its exposure first).
+3. Do your set. The page updates about twice a second with the live annotated frame, a pulsing **LIVE** badge, the **reps so far**, the current **joint angle**, the **phase** (UP or DOWN) and the **FPS**.
+4. Press **Stop and show results**. The recording is saved and you get the same report as for a video: total, full and partial reps, rep-by-rep bubbles, the recorded annotated video, the angle plot and the rep table with CSV download.
+
+How it works:
+- `backend/live_counter.py` opens the camera with OpenCV (V4L2, MJPG, 640x480) and runs the same pose, tracking, angle and counting code as for videos, using wall-clock time.
+- While it runs, it writes the latest frame to `results/live_frame.jpg` and the running numbers to `results/live_status.json`, which the dashboard reads.
+- The dashboard stops it by creating the file `results/live_stop`. The recording is then re-timed with ffmpeg so it plays at real speed.
+- Outputs: `results/live_annotated.mp4`, `results/live_reps.csv` and `results/live_angles.csv`. Each new live run replaces the previous one, so copy these files elsewhere to keep them.
+
+In testing on the Jetson, live mode ran at about 20 FPS. Live counting uses the same thresholds as the video evaluation, but its accuracy has not been evaluated separately.
+
+Camera tips: film from the side for push-ups and squats, keep your whole body in view, and use good lighting.
 
 ## Run it
 
@@ -77,7 +94,7 @@ The project runs inside the Ultralytics Jetson container.
 
 ```bash
 # 1. start the container (USB webcam on /dev/video0, dashboard on port 8501)
-docker run -it --rm --runtime nvidia --device /dev/video0 -p 8501:8501 \
+docker run -it --rm --runtime nvidia --ipc=host --device /dev/video0 -p 8501:8501 \
     -v ~/rep-counter:/app -w /app ultralytics/ultralytics:latest-jetson-jetpack6 bash
 
 # 2. inside the container: install the extras (the container is reset every time it stops)
@@ -109,7 +126,7 @@ backend/make_docs.py      builds the GIFs, plots and results table in this READM
 frontend/app.py           Streamlit dashboard
 data/clips/               sample clips
 data/ground_truth.csv     hand counts used for the evaluation
-docs/                     images and GIFs used in this README
+docs/                     images, GIFs and the presentation
 results/                  generated outputs (videos, CSV files)
 ```
 
